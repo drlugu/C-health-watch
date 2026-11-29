@@ -288,41 +288,55 @@ static mpu6050_data_t s_imu;
  *   ② 静止 30 s：不应误计
  *   ③ 马达屏蔽：强震动期间暂停计数
  * ---------------------------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------------------------------
+ * 第 08 课：计步算法自测（仿真）
+ *   ① 5 组 × 100 步：慢走 / 正常 / 快走 / 跑
+ *   ② 静止 30 s：不应误计
+ *   ③ 抖手 10 s（5 Hz、8 Hz）：过零率高，应被抑制
+ *   ④ 马达震动 2 s（带屏蔽）：应为 0
+ * ---------------------------------------------------------------------------------------------- */
 static float sim_noise(uint32_t *seed)
 {
     *seed = (*seed) * 1103515245u + 12345u;
     return ((float)((*seed >> 16) & 0x7FFF) / 32767.0f - 0.5f) * 0.06f;   /* ±0.03 g */
 }
 
+/* 生成 count 步的步态波形，dt=50 ms */
+static void sim_walk(int count, float f_hz, float amp, uint32_t seed, int *out_steps)
+{
+    step_reset();
+    const int dt_ms  = 50;
+    const int dur_ms = (int)((float)count * 1000.0f / f_hz) + 2000;
+
+    for (int t = 0; t <= dur_ms; t += dt_ms) {
+        const float ph  = 2.0f * (float)M_PI * f_hz * ((float)t / 1000.0f);
+        const float svm = 1.0f + amp * sinf(ph) + sim_noise(&seed);
+        step_update_svm(svm, t);
+    }
+    *out_steps = (int)step_get()->steps;
+}
+
 static void step_sim_test(void)
 {
-    ESP_LOGI(TAG, "==== 第 08 课 计步算法自测 ====");
-    ESP_LOGI(TAG, "参数 K=%.2f  MIN_DIFF=%.2f g  间隔=[%d,%d] ms  窗口=%d 样本",
-             STEP_K, STEP_MIN_DIFF, STEP_MIN_INTERVAL, STEP_MAX_INTERVAL, STEP_WINDOW_N);
+    ESP_LOGI(TAG, "==== 第 08 课 计步算法自测（v2：带通 + 峰谷配对）====");
+    ESP_LOGI(TAG, "参数 高通α=%.2f 低通α=%.2f 窗口=%d 阈值=%.2f×峰峰值 峰距=[%d,%d]ms 过零≤%d",
+             STEP_HP_ALPHA, STEP_LP_ALPHA, STEP_WIN_N, STEP_TH_RATIO,
+             STEP_MIN_INTERVAL, STEP_MAX_INTERVAL, STEP_ZCR_MAX);
 
     /* ① 5 组 × 100 步 */
-    static const float freqs[5] = {1.50f, 1.70f, 1.80f, 2.00f, 2.20f};
-    static const float amps[5]  = {0.30f, 0.45f, 0.60f, 0.35f, 0.50f};
+    static const float freqs[5] = {1.40f, 1.70f, 2.00f, 2.30f, 2.70f};
+    static const float amps[5]  = {0.15f, 0.25f, 0.35f, 0.45f, 0.70f};
+    static const char *names[5] = {"慢走", "标准走", "标准走", "快走", "跑步"};
+
     int pass = 0;
-
     for (int r = 0; r < 5; r++) {
-        step_reset();
-        uint32_t seed = 1234u + (uint32_t)r * 777u;
-        const float f = freqs[r], a = amps[r];
-        const int dt_ms  = 50;
-        const int dur_ms = (int)(100000.0f / f) + 2000;
-
-        for (int t = 0; t <= dur_ms; t += dt_ms) {
-            const float ph  = 2.0f * (float)M_PI * f * ((float)t / 1000.0f);
-            const float svm = 1.0f + a * sinf(ph) + sim_noise(&seed);
-            step_update_svm(svm, t);
-        }
-        const int got = (int)step_get()->steps;
+        int got = 0;
+        sim_walk(100, freqs[r], amps[r], 1234u + (uint32_t)r * 777u, &got);
         int err = got - 100;
         if (err < 0) err = -err;
         if (err <= 3) pass++;
-        ESP_LOGI(TAG, "  组%d：步频 %.1f Hz  幅度 %.2f g  →  计得 %3d 步  误差 %+d",
-                 r + 1, f, a, got, got - 100);
+        ESP_LOGI(TAG, "  组%d：%s  %.1f Hz  %.2f g  →  计得 %3d 步  误差 %+d",
+                 r + 1, names[r], freqs[r], amps[r], got, got - 100);
     }
     ESP_LOGI(TAG, "  → 精度：%d/5 组误差 ≤ 3 步", pass);
 
@@ -334,19 +348,32 @@ static void step_sim_test(void)
     }
     ESP_LOGI(TAG, "  → 静止 30 s：计得 %u 步（期望 0）", (unsigned)step_get()->steps);
 
-    /* ③ 马达屏蔽：第 10 s 起屏蔽 2 s，期间注入 0.8 g / 30 Hz 强震动 */
+    /* ③ 抖手 10 s：5 Hz 与 8 Hz */
+    for (int k = 0; k < 2; k++) {
+        const float f = (k == 0) ? 5.0f : 8.0f;
+        step_reset();
+        seed = 77u + (uint32_t)k;
+        for (int t = 0; t <= 10000; t += 50) {
+            const float svm = 1.0f + 0.15f * sinf(2.0f * (float)M_PI * f * ((float)t / 1000.0f)) + sim_noise(&seed);
+            step_update_svm(svm, t);
+        }
+        ESP_LOGI(TAG, "  → 抖手 10 s（%.0f Hz）：计得 %u 步（期望 ≤3）",
+                 f, (unsigned)step_get()->steps);
+    }
+
+    /* ④ 马达震动 2 s（带屏蔽） */
     step_reset();
     seed = 55u;
-    bool muted_once = false;
+    bool muted = false;
     for (int t = 0; t <= 20000; t += 50) {
         float svm = 1.0f + sim_noise(&seed) * 0.3f;
         if (t >= 10000 && t < 12000) {
-            if (!muted_once) { step_mute(2000); muted_once = true; }   /* 模拟马达启动 */
-            svm += 0.8f * sinf(2.0f * (float)M_PI * 30.0f * (t / 1000.0f));
+            if (!muted) { step_mute(2000); muted = true; }
+            svm += 0.8f * sinf(2.0f * (float)M_PI * 30.0f * ((float)t / 1000.0f));
         }
         step_update_svm(svm, t);
     }
-    ESP_LOGI(TAG, "  → 震动屏蔽：强震 2 s 期间计得 %u 步（期望 0）", (unsigned)step_get()->steps);
+    ESP_LOGI(TAG, "  → 马达震动 2 s（屏蔽）：计得 %u 步（期望 0）", (unsigned)step_get()->steps);
 }
 static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz） */
 {
