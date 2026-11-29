@@ -374,6 +374,30 @@ static void step_sim_test(void)
         step_update_svm(svm, t);
     }
     ESP_LOGI(TAG, "  → 马达震动 2 s（屏蔽）：计得 %u 步（期望 0）", (unsigned)step_get()->steps);
+
+    /* ⑤ 走50 - 站5s - 再走50：验证"长时间静止后卡死"已修复 */
+    step_reset();
+    seed = 321u;
+    int tt = 0, first_seg = 0;
+    for (int seg = 0; seg < 2; seg++) {
+        if (seg == 1) {
+            for (int i = 0; i < 100; i++) {                 /* 站 5 s */
+                step_update_svm(1.0f + sim_noise(&seed) * 0.3f, tt);
+                tt += 50;
+            }
+        }
+        for (int k = 0; k < 50; k++) {                      /* 走 50 步 */
+            for (int i = 0; i < 11; i++) {
+                const float svm = 1.0f + 0.30f * sinf(2.0f * (float)M_PI * 1.8f * ((float)tt / 1000.0f))
+                                  + sim_noise(&seed);
+                step_update_svm(svm, tt);
+                tt += 50;
+            }
+        }
+        if (seg == 0) first_seg = (int)step_get()->steps;
+    }
+    ESP_LOGI(TAG, "  → 走50-站5s-再走50：第一段 %d 步，总计 %u 步（期望 100，且必须继续增长）",
+             first_seg, (unsigned)step_get()->steps);
 }
 static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz） */
 {

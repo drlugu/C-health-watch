@@ -39,6 +39,7 @@ static float   s_last_valley = 0.0f;
 static bool    s_have_valley = false;
 static int64_t s_last_step_ms = 0;
 static int64_t s_mute_until_ms = 0;
+static int     s_still_cnt = 0;     /* 连续静止样本数，用于自动复位 */
 static uint32_t s_mute_req_ms = 0;
 
 void step_init(uint32_t mute_ms)
@@ -68,6 +69,7 @@ void step_reset(void)
     s_last_step_ms = 0;
     s_mute_until_ms = 0;
     s_mute_req_ms = 0;
+    s_still_cnt = 0;
 }
 
 void step_mute(uint32_t ms)
@@ -88,6 +90,10 @@ bool step_update_svm(float svm, int64_t now_ms)
     }
 
     /* ---------- ① 带通滤波：高通去重力 + 低通去噪声 ---------- */
+    if (s_cnt == 0) {                 /* 首样本：直接把直流初值对上，消除启动瞬态 */
+        s_hp_x1 = svm;
+        s_hp_y1 = 0.0f;
+    }
     const float hp = STEP_HP_ALPHA * (s_hp_y1 + svm - s_hp_x1);
     s_hp_x1 = svm;
     s_hp_y1 = hp;
@@ -122,9 +128,22 @@ bool step_update_svm(float svm, int64_t now_ms)
     if (diff_th < STEP_TH_FLOOR) diff_th = STEP_TH_FLOOR;
     s_stats.last_th = diff_th;
 
-    if (s_cnt < 5) return false;
+    if (s_cnt < STEP_WIN_N) return false;   /* 窗口填满再判，避免起步阶段阈值过低乱计 */
 
     /* ---------- ③④⑤⑥ 峰谷配对 + 峰距 + 抖动抑制 ---------- */
+    /* 静止自动复位：连续静止 2 s（40 个样本）就清掉计时与配对状态。
+     * 否则"上一步"的时间戳会一直变旧，间隔检查永远失败，导致再也不计数。 */
+    if (span < STEP_MOTION_SPAN) {
+        if (s_still_cnt < 1000) s_still_cnt++;
+        if (s_still_cnt == 40) {
+            s_last_step_ms = 0;
+            s_have_valley  = false;
+            s_stats.cadence = 0.0f;
+        }
+    } else {
+        s_still_cnt = 0;
+    }
+
     const bool is_peak   = (s_ac_prev > s_ac_prev2) && (s_ac_prev > s_ac);
     const bool is_valley = (s_ac_prev < s_ac_prev2) && (s_ac_prev < s_ac);
 
@@ -143,15 +162,16 @@ bool step_update_svm(float svm, int64_t now_ms)
         const bool polarity  = (s_ac_prev > 0.0f);        /* 峰必须在正半轴 */
         const bool moving    = (span > STEP_MOTION_SPAN);
         const bool steady    = (zc <= STEP_ZCR_MAX);                /* 过零太密 = 抖手 */
-        const bool interval  = (s_last_step_ms == 0) ||
-                               (dt > STEP_MIN_INTERVAL && dt < STEP_MAX_INTERVAL);
+        /* 长时间没走（> MAX）视为重新开始，绝不能因为间隔太长而永久拒绝 */
+        const bool fresh      = (s_last_step_ms == 0) || (dt > STEP_MAX_INTERVAL);
+        const bool interval  = fresh || (dt > STEP_MIN_INTERVAL);
         const bool not_muted = (now_ms >= s_mute_until_ms);
 
         if (amp_ok && polarity && moving && steady && interval && not_muted) {
             s_stats.steps++;
             stepped = true;
 
-            if (s_last_step_ms != 0) {
+            if (s_last_step_ms != 0 && dt <= STEP_MAX_INTERVAL) {
                 const float inst = 60000.0f / (float)dt;
                 s_stats.cadence = (s_stats.cadence <= 0.1f) ? inst
                                  : 0.6f * s_stats.cadence + 0.4f * inst;
