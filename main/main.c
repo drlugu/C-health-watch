@@ -348,19 +348,29 @@ static void step_sim_test(void)
     }
     ESP_LOGI(TAG, "  → 震动屏蔽：强震 2 s 期间计得 %u 步（期望 0）", (unsigned)step_get()->steps);
 }
-static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz），互补滤波需要连续数据 */
+static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz） */
 {
     if (!mpu6050_update(&s_imu)) {
         ESP_LOGE(TAG, "IMU 读取失败");
+        return;
+    }
+
+    /* 第 08 课：把三轴加速度喂给计步算法 */
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (step_update(s_imu.ax, s_imu.ay, s_imu.az, now_ms)) {
+        const step_stats_t *st = step_get();
+        ESP_LOGI(TAG, "STEP  +1  →  累计 %u 步，步频 %.0f 步/分，阈值 %.2f g",
+                 (unsigned)st->steps, st->cadence, st->last_th);
     }
 }
 
 static void imu_report(void)    /* 每 500 ms 打印一行 */
 {
-    ESP_LOGI(TAG, "IMU  ACC %+0.2f %+0.2f %+0.2f g | GYR %+6.1f %+6.1f %+6.1f °/s | ROLL %+6.1f PITCH %+6.1f | %+.1f C",
+    const step_stats_t *st = step_get();
+    ESP_LOGI(TAG, "IMU  ACC %+0.2f %+0.2f %+0.2f g | ROLL %+6.1f PITCH %+6.1f | 步数 %u  步频 %.0f  阈值 %.2f  强度 %.2f",
              s_imu.ax, s_imu.ay, s_imu.az,
-             s_imu.gx, s_imu.gy, s_imu.gz,
-             s_imu.roll, s_imu.pitch, s_imu.temp_c);
+             s_imu.roll, s_imu.pitch,
+             (unsigned)st->steps, st->cadence, st->last_th, st->intensity);
 }
 static void i2c_protocol_demo(void)
 {
@@ -426,9 +436,14 @@ void app_main(void)
 
     step_init(1000);        /* 第08课：计步算法初始化（上电屏蔽 1 s） */
     step_sim_test();        /* 算法自测：5×100 步 + 静止 + 震动屏蔽 */
+    step_init(1000);        /* 自测用的是假时间戳，这里重置，否则真实计步会被卡住 */
 
     breath_init();          /* 先把 LEDC 配好，切到呼吸模式时直接可用 */
     set_mode(MODE_BLINK);   /* 上电默认 1Hz 闪烁（课件要求） */
+
+    ESP_LOGI(TAG, "================ 初始化完成 ================");
+    ESP_LOGI(TAG, "校准与自检已通过，现在可以开始计步（前进 100 步）");
+    ESP_LOGI(TAG, "步数看下方每 500 ms 一次的 IMU 行，或 STEP +1 事件行");
 
     int64_t last_toggle_ms = esp_timer_get_time() / 1000;
     int64_t breath_start_ms = last_toggle_ms;
