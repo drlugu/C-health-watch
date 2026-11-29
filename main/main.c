@@ -30,6 +30,7 @@
 #include "esp_timer.h"
 #include "driver/ledc.h"
 #include "iic.h"
+#include "mpu6050.h"
 
 #include "led.h"
 #include "key.h"
@@ -277,19 +278,22 @@ static void set_mode(led_mode_t mode)
  * ---------------------------------------------------------------------------------------------- */
 #define MPU_ADDR   0x68
 
-/* 周期采样：每 500 ms 读一次三轴加速度并打印（±4g 下 8192 LSB/g） */
-static void sensor_poll(void)
+/* 第 06–07 课：IMU 采样与姿态输出 */
+static mpu6050_data_t s_imu;
+
+static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz），互补滤波需要连续数据 */
 {
-    uint8_t raw[6] = {0};
-    if (!iic_read_bytes(MPU_ADDR, 0x3B, raw, 6)) {
-        ESP_LOGE(TAG, "ACC 读取失败");
-        return;
+    if (!mpu6050_update(&s_imu)) {
+        ESP_LOGE(TAG, "IMU 读取失败");
     }
-    const int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);
-    const int16_t ay = (int16_t)((raw[2] << 8) | raw[3]);
-    const int16_t az = (int16_t)((raw[4] << 8) | raw[5]);
-    ESP_LOGI(TAG, "ACC  raw(%6d,%6d,%6d)  →  %+0.2f g %+0.2f g %+0.2f g",
-             ax, ay, az, ax / 8192.0f, ay / 8192.0f, az / 8192.0f);
+}
+
+static void imu_report(void)    /* 每 500 ms 打印一行 */
+{
+    ESP_LOGI(TAG, "IMU  ACC %+0.2f %+0.2f %+0.2f g | GYR %+6.1f %+6.1f %+6.1f °/s | ROLL %+6.1f PITCH %+6.1f | %+.1f C",
+             s_imu.ax, s_imu.ay, s_imu.az,
+             s_imu.gx, s_imu.gy, s_imu.gz,
+             s_imu.roll, s_imu.pitch, s_imu.temp_c);
 }
 static void i2c_protocol_demo(void)
 {
@@ -348,12 +352,18 @@ void app_main(void)
     board_self_check();
     i2c_protocol_demo();    /* 第05课：I2C 协议演示 */
 
+    /* 第06课：IMU 初始化 + 陀螺仪零偏校准（这几秒请勿晃动板子） */
+    mpu6050_init();
+    mpu6050_calibrate_gyro(100);
+    mpu6050_selftest();     /* 静止自检：判断读数乱跳是晃动还是传感器问题 */
+
     breath_init();          /* 先把 LEDC 配好，切到呼吸模式时直接可用 */
     set_mode(MODE_BLINK);   /* 上电默认 1Hz 闪烁（课件要求） */
 
     int64_t last_toggle_ms = esp_timer_get_time() / 1000;
     int64_t breath_start_ms = last_toggle_ms;
-    int64_t last_sample_ms  = 0;      /* 传感器采样计时 */
+    int64_t last_sample_ms  = 0;      /* IMU 采样计时（50 ms） */
+    int64_t last_print_ms   = 0;      /* IMU 打印计时（500 ms） */
 
     while (1) {
         /* 按键：短按切换模式（非阻塞消抖，每次按下必定触发一次） */
@@ -368,10 +378,14 @@ void app_main(void)
 
         const int64_t now_ms = esp_timer_get_time() / 1000;
 
-        /* 每 500 ms 采一次传感器，保证任何时候打开串口都能看到数据 */
-        if (now_ms - last_sample_ms >= 500) {
+        /* IMU：50 ms 采样一次（20 Hz），500 ms 打印一行 */
+        if (now_ms - last_sample_ms >= 50) {
             last_sample_ms = now_ms;
-            sensor_poll();
+            imu_tick();
+        }
+        if (now_ms - last_print_ms >= 500) {
+            last_print_ms = now_ms;
+            imu_report();
         }
 
         switch (s_mode) {
