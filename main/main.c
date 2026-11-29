@@ -31,6 +31,7 @@
 #include "driver/ledc.h"
 #include "iic.h"
 #include "mpu6050.h"
+#include "step_counter.h"
 
 #include "led.h"
 #include "key.h"
@@ -281,6 +282,72 @@ static void set_mode(led_mode_t mode)
 /* 第 06–07 课：IMU 采样与姿态输出 */
 static mpu6050_data_t s_imu;
 
+/* ------------------------------------------------------------------------------------------------
+ * 第 08 课：计步算法自测（仿真）
+ *   ① 5 组 × 100 步：不同步频、不同幅度
+ *   ② 静止 30 s：不应误计
+ *   ③ 马达屏蔽：强震动期间暂停计数
+ * ---------------------------------------------------------------------------------------------- */
+static float sim_noise(uint32_t *seed)
+{
+    *seed = (*seed) * 1103515245u + 12345u;
+    return ((float)((*seed >> 16) & 0x7FFF) / 32767.0f - 0.5f) * 0.06f;   /* ±0.03 g */
+}
+
+static void step_sim_test(void)
+{
+    ESP_LOGI(TAG, "==== 第 08 课 计步算法自测 ====");
+    ESP_LOGI(TAG, "参数 K=%.2f  MIN_DIFF=%.2f g  间隔=[%d,%d] ms  窗口=%d 样本",
+             STEP_K, STEP_MIN_DIFF, STEP_MIN_INTERVAL, STEP_MAX_INTERVAL, STEP_WINDOW_N);
+
+    /* ① 5 组 × 100 步 */
+    static const float freqs[5] = {1.50f, 1.70f, 1.80f, 2.00f, 2.20f};
+    static const float amps[5]  = {0.30f, 0.45f, 0.60f, 0.35f, 0.50f};
+    int pass = 0;
+
+    for (int r = 0; r < 5; r++) {
+        step_reset();
+        uint32_t seed = 1234u + (uint32_t)r * 777u;
+        const float f = freqs[r], a = amps[r];
+        const int dt_ms  = 50;
+        const int dur_ms = (int)(100000.0f / f) + 2000;
+
+        for (int t = 0; t <= dur_ms; t += dt_ms) {
+            const float ph  = 2.0f * (float)M_PI * f * ((float)t / 1000.0f);
+            const float svm = 1.0f + a * sinf(ph) + sim_noise(&seed);
+            step_update_svm(svm, t);
+        }
+        const int got = (int)step_get()->steps;
+        int err = got - 100;
+        if (err < 0) err = -err;
+        if (err <= 3) pass++;
+        ESP_LOGI(TAG, "  组%d：步频 %.1f Hz  幅度 %.2f g  →  计得 %3d 步  误差 %+d",
+                 r + 1, f, a, got, got - 100);
+    }
+    ESP_LOGI(TAG, "  → 精度：%d/5 组误差 ≤ 3 步", pass);
+
+    /* ② 静止 30 s */
+    step_reset();
+    uint32_t seed = 999u;
+    for (int t = 0; t <= 30000; t += 50) {
+        step_update_svm(1.0f + sim_noise(&seed) * 0.3f, t);
+    }
+    ESP_LOGI(TAG, "  → 静止 30 s：计得 %u 步（期望 0）", (unsigned)step_get()->steps);
+
+    /* ③ 马达屏蔽：第 10 s 起屏蔽 2 s，期间注入 0.8 g / 30 Hz 强震动 */
+    step_reset();
+    seed = 55u;
+    bool muted_once = false;
+    for (int t = 0; t <= 20000; t += 50) {
+        float svm = 1.0f + sim_noise(&seed) * 0.3f;
+        if (t >= 10000 && t < 12000) {
+            if (!muted_once) { step_mute(2000); muted_once = true; }   /* 模拟马达启动 */
+            svm += 0.8f * sinf(2.0f * (float)M_PI * 30.0f * (t / 1000.0f));
+        }
+        step_update_svm(svm, t);
+    }
+    ESP_LOGI(TAG, "  → 震动屏蔽：强震 2 s 期间计得 %u 步（期望 0）", (unsigned)step_get()->steps);
+}
 static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz），互补滤波需要连续数据 */
 {
     if (!mpu6050_update(&s_imu)) {
@@ -356,6 +423,9 @@ void app_main(void)
     mpu6050_init();
     mpu6050_calibrate_gyro(100);
     mpu6050_selftest();     /* 静止自检：判断读数乱跳是晃动还是传感器问题 */
+
+    step_init(1000);        /* 第08课：计步算法初始化（上电屏蔽 1 s） */
+    step_sim_test();        /* 算法自测：5×100 步 + 静止 + 震动屏蔽 */
 
     breath_init();          /* 先把 LEDC 配好，切到呼吸模式时直接可用 */
     set_mode(MODE_BLINK);   /* 上电默认 1Hz 闪烁（课件要求） */
