@@ -1,10 +1,12 @@
 set(src_dirs
             LED
-            KEY)
+            KEY
+            IIC)
 
 set(include_dirs
             LED
-            KEY)
+            KEY
+            IIC)
 
 set(requires
             driver)

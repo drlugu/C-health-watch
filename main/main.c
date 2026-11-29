@@ -29,6 +29,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "driver/ledc.h"
+#include "iic.h"
 
 #include "led.h"
 #include "key.h"
@@ -267,12 +268,71 @@ static void set_mode(led_mode_t mode)
 /* ------------------------------------------------------------------------------------------------
  * 主循环
  * ---------------------------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------------------------------
+ * 第 05 课：I²C 协议演示
+ *   ① 起始 ② 停止 ③ 数据有效性 ④ 数据传输 ⑤ 应答 ⑥ 空闲
+ *   用两张"帧"完成一次写、一次读：
+ *     写帧  S · 地址+W · A · 寄存器 · A · 数据 · A · P
+ *     读帧  S · 地址+W · A · 寄存器 · A · Sr · 地址+R · A · 数据 · N · P
+ * ---------------------------------------------------------------------------------------------- */
+#define MPU_ADDR   0x68
+
+static void i2c_protocol_demo(void)
+{
+    ESP_LOGI(TAG, "==== 第 05 课 I2C 协议演示（GPIO 逐位模拟）====");
+    ESP_LOGI(TAG, "接线：SDA=IO%d（黄线） SCL=IO%d（蓝线）", IIC_SDA_GPIO_PIN, IIC_SCL_GPIO_PIN);
+
+    iic_init();
+
+    /* ⑥ 空闲状态 */
+    ESP_LOGI(TAG, "⑥ 空闲 ：SDA=%d SCL=%d → %s",
+             gpio_get_level(IIC_SDA_GPIO_PIN), gpio_get_level(IIC_SCL_GPIO_PIN),
+             iic_bus_idle() ? "两线都高，总线空闲" : "非空闲（线被拉低，检查接线）");
+
+    /* ⑤ 先确认从机在线：只发地址 */
+    const bool online = iic_probe(MPU_ADDR);
+    ESP_LOGI(TAG, "⑤ 应答 ：发 0x%02X(W) → %s", MPU_ADDR << 1, online ? "收到 ACK" : "无应答");
+
+    /* ① 写一帧：唤醒 MPU6050（PWR_MGMT_1 = 0x00） */
+    const bool w_ok = iic_write_reg(MPU_ADDR, 0x6B, 0x00);
+    ESP_LOGI(TAG, "① 写一帧：S | 0x%02X(W) A | 0x%02X A | 0x%02X A | P  → %s",
+             MPU_ADDR << 1, 0x6B, 0x00, w_ok ? "三段 ACK 全部收到" : "有段未应答");
+
+    /* ② 读一帧：读 WHO_AM_I */
+    uint8_t id = 0;
+    const bool r_ok = iic_read_reg(MPU_ADDR, 0x75, &id);
+    ESP_LOGI(TAG, "② 读一帧：S | 0x%02X(W) A | 0x%02X A | Sr | 0x%02X(R) A | 0x%02X N | P  → %s",
+             MPU_ADDR << 1, 0x75, (uint8_t)((MPU_ADDR << 1) | 1), id, r_ok ? "成功" : "失败");
+    ESP_LOGI(TAG, "   WHO_AM_I(0x75) = 0x%02X  %s", id, (id == 0x68) ? "✓ 正确，是 MPU6050" : "✗ 期望 0x68");
+
+    /* ③ 写 + 回读校验：加速度量程 ±4g */
+    iic_write_reg(MPU_ADDR, 0x1C, 0x08);
+    uint8_t cfg = 0;
+    iic_read_reg(MPU_ADDR, 0x1C, &cfg);
+    ESP_LOGI(TAG, "③ 回读 ：ACCEL_CONFIG(0x1C) 写入 0x08，读回 0x%02X  %s", cfg, (cfg == 0x08) ? "✓" : "✗");
+
+    /* ④ 连续读 6 字节：三轴加速度原始值 */
+    uint8_t raw[6] = {0};
+    if (iic_read_bytes(MPU_ADDR, 0x3B, raw, 6)) {
+        const int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);
+        const int16_t ay = (int16_t)((raw[2] << 8) | raw[3]);
+        const int16_t az = (int16_t)((raw[4] << 8) | raw[5]);
+        ESP_LOGI(TAG, "④ 连读 ：0x3B..0x40 → AX=%d AY=%d AZ=%d（±4g 下 8192 LSB/g）", ax, ay, az);
+        ESP_LOGI(TAG, "         换算：AX=%.2f g  AY=%.2f g  AZ=%.2f g",
+                 ax / 8192.0f, ay / 8192.0f, az / 8192.0f);
+    } else {
+        ESP_LOGE(TAG, "④ 连读失败");
+    }
+
+    ESP_LOGI(TAG, "==== 演示结束 ====");
+}
 void app_main(void)
 {
     led_init();     /* LED 初始化（课件要求：先初始化） */
     key_init();     /* 按键初始化 */
 
     board_self_check();
+    i2c_protocol_demo();    /* 第05课：I2C 协议演示 */
 
     breath_init();          /* 先把 LEDC 配好，切到呼吸模式时直接可用 */
     set_mode(MODE_BLINK);   /* 上电默认 1Hz 闪烁（课件要求） */
