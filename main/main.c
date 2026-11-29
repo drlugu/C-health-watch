@@ -277,6 +277,20 @@ static void set_mode(led_mode_t mode)
  * ---------------------------------------------------------------------------------------------- */
 #define MPU_ADDR   0x68
 
+/* 周期采样：每 500 ms 读一次三轴加速度并打印（±4g 下 8192 LSB/g） */
+static void sensor_poll(void)
+{
+    uint8_t raw[6] = {0};
+    if (!iic_read_bytes(MPU_ADDR, 0x3B, raw, 6)) {
+        ESP_LOGE(TAG, "ACC 读取失败");
+        return;
+    }
+    const int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);
+    const int16_t ay = (int16_t)((raw[2] << 8) | raw[3]);
+    const int16_t az = (int16_t)((raw[4] << 8) | raw[5]);
+    ESP_LOGI(TAG, "ACC  raw(%6d,%6d,%6d)  →  %+0.2f g %+0.2f g %+0.2f g",
+             ax, ay, az, ax / 8192.0f, ay / 8192.0f, az / 8192.0f);
+}
 static void i2c_protocol_demo(void)
 {
     ESP_LOGI(TAG, "==== 第 05 课 I2C 协议演示（GPIO 逐位模拟）====");
@@ -339,6 +353,7 @@ void app_main(void)
 
     int64_t last_toggle_ms = esp_timer_get_time() / 1000;
     int64_t breath_start_ms = last_toggle_ms;
+    int64_t last_sample_ms  = 0;      /* 传感器采样计时 */
 
     while (1) {
         /* 按键：短按切换模式（非阻塞消抖，每次按下必定触发一次） */
@@ -352,6 +367,12 @@ void app_main(void)
         }
 
         const int64_t now_ms = esp_timer_get_time() / 1000;
+
+        /* 每 500 ms 采一次传感器，保证任何时候打开串口都能看到数据 */
+        if (now_ms - last_sample_ms >= 500) {
+            last_sample_ms = now_ms;
+            sensor_poll();
+        }
 
         switch (s_mode) {
             case MODE_BLINK:
