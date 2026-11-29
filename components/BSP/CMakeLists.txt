@@ -1,15 +1,18 @@
 set(src_dirs
             LED
             KEY
-            IIC)
+            IIC
+            MPU6050)
 
 set(include_dirs
             LED
             KEY
-            IIC)
+            IIC
+            MPU6050)
 
 set(requires
-            driver)
+            driver
+            esp_timer)
 
 idf_component_register(SRC_DIRS ${src_dirs} INCLUDE_DIRS ${include_dirs} REQUIRES ${requires})
 
