@@ -1,4 +1,4 @@
-﻿# 构建产物（可重新生成，不入库）
+# 构建产物（可重新生成，不入库）
 build/
 sdkconfig.old
 
@@ -6,3 +6,7 @@ sdkconfig.old
 .vscode/*.log
 .DS_Store
 Thumbs.db
+
+# 本地编译产物
+*.exe
+tools/step_test/*.o
