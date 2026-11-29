@@ -34,6 +34,9 @@ static int   s_cnt = 0;
 /* 三点极值检测用 */
 static float s_ac = 0.0f, s_ac_prev = 0.0f, s_ac_prev2 = 0.0f;
 
+/* 重力估计（一阶低通，三轴）；用于把动态加速度投影到竖直方向 */
+static float s_gx = 0.0f, s_gy = 0.0f, s_gz = 1.0f;
+
 /* 峰谷配对与计步 */
 static float   s_last_valley = 0.0f;
 static bool    s_have_valley = false;
@@ -64,6 +67,7 @@ void step_reset(void)
     s_cnt = 0;
 
     s_ac = s_ac_prev = s_ac_prev2 = 0.0f;
+    s_gx = 0.0f; s_gy = 0.0f; s_gz = 1.0f;
     s_last_valley = 0.0f;
     s_have_valley = false;
     s_last_step_ms = 0;
@@ -79,23 +83,38 @@ void step_mute(uint32_t ms)
 
 bool step_update(float ax, float ay, float az, int64_t now_ms)
 {
-    return step_update_svm(sqrtf(ax * ax + ay * ay + az * az), now_ms);
+    /* ① 低通估计重力方向（α=0.96 ≈ 50 Hz 下 0.2 s 时间常数；20 Hz 下约 0.5 s） */
+    s_gx = 0.96f * s_gx + 0.04f * ax;
+    s_gy = 0.96f * s_gy + 0.04f * ay;
+    s_gz = 0.96f * s_gz + 0.04f * az;
+
+    /* ② 动态加速度 = 原始 - 重力 */
+    const float dx = ax - s_gx;
+    const float dy = ay - s_gy;
+    const float dz = az - s_gz;
+
+    /* ③ 投影到重力轴：只保留"竖直方向"的分量，消除手臂摆动方向变化的影响 */
+    float gn = sqrtf(s_gx * s_gx + s_gy * s_gy + s_gz * s_gz);
+    if (gn < 0.1f) gn = 0.1f;
+    const float vertical = (dx * s_gx + dy * s_gy + dz * s_gz) / gn;
+
+    return step_feed_signal(vertical, now_ms);
 }
 
-bool step_update_svm(float svm, int64_t now_ms)
+bool step_feed_signal(float s_in, int64_t now_ms)
 {
     if (s_mute_req_ms > 0) {
         s_mute_until_ms = now_ms + (int64_t)s_mute_req_ms;
         s_mute_req_ms = 0;
     }
 
-    /* ---------- ① 带通滤波：高通去重力 + 低通去噪声 ---------- */
+    /* ---------- ① 带通滤波：高通去直流 + 低通去噪声 ---------- */
     if (s_cnt == 0) {                 /* 首样本：直接把直流初值对上，消除启动瞬态 */
-        s_hp_x1 = svm;
+        s_hp_x1 = s_in;
         s_hp_y1 = 0.0f;
     }
-    const float hp = STEP_HP_ALPHA * (s_hp_y1 + svm - s_hp_x1);
-    s_hp_x1 = svm;
+    const float hp = STEP_HP_ALPHA * (s_hp_y1 + s_in - s_hp_x1);
+    s_hp_x1 = s_in;
     s_hp_y1 = hp;
 
     s_lp_y1 += STEP_LP_ALPHA * (hp - s_lp_y1);
@@ -189,6 +208,12 @@ bool step_update_svm(float svm, int64_t now_ms)
     }
 
     return stepped;
+}
+
+/* 兼容入口：仿真时直接喂"标量信号"（等价于竖直分量） */
+bool step_update_svm(float svm, int64_t now_ms)
+{
+    return step_feed_signal(svm - 1.0f, now_ms);
 }
 
 const step_stats_t *step_get(void)

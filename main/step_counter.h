@@ -50,7 +50,10 @@ void step_reset(void);
  */
 bool step_update(float ax, float ay, float az, int64_t now_ms);
 
-/** 直接喂 SVM（供仿真测试用，跳过开方） */
+/** 直接喂"竖直分量"标量（供仿真测试用） */
+bool step_feed_signal(float vertical, int64_t now_ms);
+
+/** 兼容旧接口：喂合加速度直�� */
 bool step_update_svm(float svm, int64_t now_ms);
 
 /** 屏蔽一段时间内不计数（马达震动、用户抖手等） */

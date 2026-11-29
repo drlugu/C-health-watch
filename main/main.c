@@ -43,6 +43,7 @@ typedef enum {
     MODE_BLINK = 0,     /* 1Hz 闪烁（课件要求） */
     MODE_STEADY,        /* 常亮 */
     MODE_BREATH,        /* 呼吸灯（课后作业） */
+    MODE_RECORD,        /* 录制 20 s 原始加速度（第 08 课调参用） */
     MODE_NUM
 } led_mode_t;
 
@@ -59,6 +60,12 @@ static int64_t    s_breath_index = 0;   /* 已完成的呼吸周期数，用于�
 static bool s_btn_level = true;    /* 去抖后的电平：true = 高（松开），false = 低（按下） */
 static int  s_btn_same  = 0;       /* 连续读到相同电平的次数 */
 static int  s_press_cnt = 0;       /* 累计按下次数，用于日志对时 */
+
+/* 录制：20 s × 20 Hz = 400 组三轴样本 */
+#define REC_N   400
+static float  rec_buf[REC_N][3];
+static int    rec_cnt = 0;
+static bool   rec_active = false;
 
 static bool key_poll_press(void)
 {
@@ -81,6 +88,7 @@ static const char *mode_name(led_mode_t m)
         case MODE_BLINK:  return "1Hz 闪烁";
         case MODE_STEADY: return "常亮";
         case MODE_BREATH: return "呼吸灯";
+        case MODE_RECORD: return "录制数据";
         default:          return "?";
     }
 }
@@ -262,6 +270,12 @@ static void set_mode(led_mode_t mode)
             ESP_LOGI(TAG, "模式切换：呼吸灯（5 kHz PWM，12 位分辨率，周期 %d ms，%d 级/周期）",
                      BREATH_PERIOD_MS, BREATH_PERIOD_MS / BREATH_STEP_MS);
             break;
+        case MODE_RECORD:
+            rec_cnt = 0;
+            rec_active = true;
+            LED0(0);
+            ESP_LOGI(TAG, "进入录制模式：20 s / 400 组，请正常走 50 步左右");
+            break;
         default:
             break;
     }
@@ -404,6 +418,13 @@ static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz） */
     if (!mpu6050_update(&s_imu)) {
         ESP_LOGE(TAG, "IMU 读取失败");
         return;
+    }
+
+    if (rec_active && rec_cnt < REC_N) {
+        rec_buf[rec_cnt][0] = s_imu.ax;
+        rec_buf[rec_cnt][1] = s_imu.ay;
+        rec_buf[rec_cnt][2] = s_imu.az;
+        rec_cnt++;
     }
 
     /* 第 08 课：把三轴加速度喂给计步算法 */
