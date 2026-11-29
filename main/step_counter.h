@@ -25,8 +25,8 @@
 #define STEP_TH_RATIO       0.35f   /* 自适应阈值 = 窗口峰峰值 × 该比例 */
 #define STEP_TH_FLOOR       0.05f   /* 阈值下限（g），防止静止时过小 */
 #define STEP_MOTION_SPAN    0.10f   /* 峰峰值超过它才算"在动"（g） */
-#define STEP_ZCR_MAX        11      /* 2 s 内过零次数上限，超过判定为抖手 */
-#define STEP_MIN_INTERVAL   250     /* 相邻两步最短间隔（ms）→ ≤240 步/分 */
+#define STEP_ZCR_MAX        10      /* 2 s 内过零次数上限，超过判定为抖手 */
+#define STEP_MIN_INTERVAL   300     /* 相邻两步最短间隔（ms）→ ≤240 步/分 */
 #define STEP_MAX_INTERVAL   2000    /* 相邻两步最长间隔（ms）→ ≥30 步/分 */
 
 typedef struct {
