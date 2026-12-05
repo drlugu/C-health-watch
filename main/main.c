@@ -36,6 +36,9 @@
 #include "led.h"
 #include "key.h"
 
+/* 第 09 课：震动马达（GPIO5 + 4 kHz PWM） */
+#include "motor.h"
+
 static const char *TAG = "SELFTEST";
 
 /* LED 模式 */
@@ -427,8 +430,15 @@ static void imu_tick(void)      /* 每 50 ms 更新一次（20 Hz） */
         rec_cnt++;
     }
 
-    /* 第 08 课：把三轴加速度喂给计步算法 */
+    /* 第 08 课：把三轴加速度喂给计步算法
+     * 第 09 课：马达震动期间及之后 300 ms 内不喂样本——
+     *          马达与 IMU 装在同一块表体上，震动会被加速度计当成"运动"，
+     *          不屏蔽就会出现"越是提醒越算步数"的假象。 */
     const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (motor_is_muted()) {
+        return;
+    }
+
     if (step_update(s_imu.ax, s_imu.ay, s_imu.az, now_ms)) {
         const step_stats_t *st = step_get();
         ESP_LOGI(TAG, "STEP  +1  →  累计 %u 步，步频 %.0f 步/分，阈值 %.2f g",
@@ -497,6 +507,7 @@ void app_main(void)
 {
     led_init();     /* LED 初始化（课件要求：先初始化） */
     key_init();     /* 按键初始化 */
+    motor_init();   /* 震动马达初始化：GPIO5 + 4 kHz PWM，空闲时不转 */
 
     board_self_check();
     i2c_protocol_demo();    /* 第05课：I2C 协议演示 */
@@ -530,6 +541,7 @@ void app_main(void)
             ESP_LOGI(TAG, "KEY: 第 %d 次按下（%lld ms）→ 模式：%s",
                      s_press_cnt, (long long)(esp_timer_get_time() / 1000), mode_name(next));
             set_mode(next);
+            motor_feedback_tap();   /* 按键反馈：短震 80 ms */
             breath_start_ms = esp_timer_get_time() / 1000;
         }
 
