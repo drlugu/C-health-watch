@@ -1,0 +1,11 @@
+idf_component_register(
+    SRC_DIRS
+        "."
+        "APP"
+        "APP/ui"
+        "APP/ui/fonts"
+    INCLUDE_DIRS
+        "."
+        "APP"
+        "APP/ui"
+        "APP/ui/fonts")

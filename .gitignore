@@ -1,0 +1,18 @@
+﻿# 构建产物
+build/
+*.bin
+*.elf
+*.map
+
+# ESP-IDF 组件管理器自动下载
+managed_components/
+dependencies.lock
+
+# 编辑器/系统
+.vscode/
+.devcontainer/
+.DS_Store
+Thumbs.db
+
+# 备份
+sdkconfig.old
